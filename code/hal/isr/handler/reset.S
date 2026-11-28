@@ -34,6 +34,7 @@
   .section .text.reset_,"ax",%progbits
   .type reset_, %function
 reset_:
+  cpsid i
   ldr   r0, =_estack
   mov   sp, r0
 
@@ -80,6 +81,9 @@ sysclk_ref_not_ready__reset_:
   ldr   r1, [r0, #RP2040_CLK_SYS_SELECTED_OFFSET]
   tst   r1, r2
   beq   sysclk_ref_not_ready__reset_
+
+  ldr   r1, =0x00000100
+  str   r1, [r0, #RP2040_CLK_REF_DIV_OFFSET]
 
   movs  r1, #0x2
   str   r1, [r0, #RP2040_CLK_REF_CTRL_OFFSET]
@@ -201,6 +205,7 @@ zero_bss_done__reset_:
  * @see hook()
  */
 
+  cpsie i
   bl    hook
   b     .
 

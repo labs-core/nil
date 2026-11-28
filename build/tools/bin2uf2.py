@@ -23,6 +23,10 @@ def main() -> int:
     with open(in_path, "rb") as f:
         data = f.read()
 
+    if len(data) == 0:
+        sys.stderr.write(f"ERROR: input binary is empty: {in_path}\n")
+        return 1
+
     num_blocks = (len(data) + BLOCK_PAYLOAD_SIZE - 1) // BLOCK_PAYLOAD_SIZE
     out = bytearray()
 

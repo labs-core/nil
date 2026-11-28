@@ -50,19 +50,23 @@ SRCS_S := $(filter-out $(BOOT2_SRC),$(call rwildcard,$(CODE_DIR),*.S))
 OBJS := $(BOOT2_PAD_O)
 OBJS += $(patsubst $(CODE_DIR)/%.c,$(OBJ_DIR)/%.o,$(SRCS_C))
 OBJS += $(patsubst $(CODE_DIR)/%.S,$(OBJ_DIR)/%.o,$(SRCS_S))
+DEPS := $(patsubst $(CODE_DIR)/%.c,$(OBJ_DIR)/%.d,$(SRCS_C)) \
+        $(patsubst $(CODE_DIR)/%.S,$(OBJ_DIR)/%.d,$(SRCS_S)) \
+        $(BOOT2_OBJ:.o=.d)
 
 # === Compiler and Linker Flags ===
 CFLAGS := -Wall -Wextra -Werror \
           -target arm-none-eabi -mcpu=cortex-m0plus -mthumb \
           -O2 -std=c11 \
-          -nostdlib -I$(CODE_DIR) -I$(INC_DIR) \
+          -nostdlib -ffunction-sections -fdata-sections \
+          -I$(CODE_DIR) -I$(INC_DIR) \
           -Waddress -Warray-bounds -Wcast-align -Wconversion \
           -Wfloat-equal -Wformat -Wimplicit-function-declaration \
           -Wmissing-prototypes -Wnull-dereference -Wshadow \
           -Wsign-compare -Wstrict-aliasing -Wuninitialized \
-          -Wunused-variable -g
+          -Wunused-variable -MMD -MP -g
 
-LDFLAGS := -T $(LINKER_DESCRIPTOR) -nostdlib -Map=$(MAP)
+LDFLAGS := -T $(LINKER_DESCRIPTOR) -nostdlib --gc-sections -Map=$(MAP)
 
 # === Rules ===
 
@@ -120,7 +124,11 @@ OCDCFG := -f interface/cmsis-dap.cfg \
           -f target/rp2040.cfg \
           -c "adapter speed 5000"
 
-# === Flash via OpenOCD ===
+# === Flash via USB UF2 (RPI-RP2) ===
+flash_uf2: $(UF2)
+	$(PYTHON) $(TOOLS_DIR)/flash_uf2.py $<
+
+# === Flash via OpenOCD (SWD) ===
 flash: $(ELF)
 	openocd $(OCDCFG) -c "program $(ELF) verify reset exit"
 
@@ -138,7 +146,7 @@ gdbtui:
 	$(GDB) -tui --eval-command="target remote localhost:3333" $(ELF)
 
 # === Static Analysis ===
-HEADERS := $(call rwildcard,$(CODE_DIR),*.h)
+HEADERS := $(call rwildcard,$(CODE_DIR),*.h) $(call rwildcard,$(INC_DIR),*.h)
 
 cppcheck:
 	cppcheck --force -q --check-level=exhaustive --enable=all $(SRCS_C) $(HEADERS) -I$(CODE_DIR) -I$(INC_DIR) --xml 2> cppcheck_report.xml
@@ -159,4 +167,6 @@ uncrustify: $(CRUST)
 clean:
 	$(RM_RF) $(IMAGE_DIR) $(OBJ_DIR)
 
-.PHONY: all clean flash flash_bin gdb gdbtui uncrustify cppcheck debug
+.PHONY: all clean flash flash_bin flash_uf2 gdb gdbtui uncrustify cppcheck debug
+
+-include $(DEPS)

@@ -30,6 +30,9 @@
 #define RP2040_PADS_BANK0_BASE          0x4001C000
 #define RP2040_XOSC_BASE                0x40024000
 #define RP2040_PLL_SYS_BASE             0x40028000
+#define RP2040_PLL_USB_BASE             0x4002C000
+#define RP2040_USBCTRL_DPRAM_BASE       0x50100000
+#define RP2040_USBCTRL_REGS_BASE        0x50110000
 #define RP2040_PIO0_BASE                0x50200000
 #define RP2040_SIO_BASE                 0xD0000000
 #define RP2040_PPB_BASE                 0xE0000000
@@ -38,6 +41,9 @@
 #define RP2040_PPB_SYST_CSR_OFFSET      0xE010
 #define RP2040_PPB_SYST_RVR_OFFSET      0xE014
 #define RP2040_PPB_SYST_CVR_OFFSET      0xE018
+#define RP2040_PPB_NVIC_ISER_OFFSET     0xE100
+#define RP2040_PPB_NVIC_ICER_OFFSET     0xE180
+#define RP2040_PPB_NVIC_ICPR_OFFSET     0xE280
 #define RP2040_PPB_VTOR_OFFSET          0xED08
 
 /* === XIP SSI Register Offsets === */
@@ -66,6 +72,8 @@
 #define RP2040_CLK_SYS_DIV_OFFSET       0x40
 #define RP2040_CLK_SYS_SELECTED_OFFSET  0x44
 #define RP2040_CLK_PERI_CTRL_OFFSET     0x48
+#define RP2040_CLK_USB_CTRL_OFFSET      0x54
+#define RP2040_CLK_USB_DIV_OFFSET       0x58
 
 /* === RESETS Register Offsets & Bitmasks === */
 #define RP2040_RESETS_RESET_OFFSET      0x00
@@ -76,6 +84,11 @@
 #define RP2040_RESET_PADS_BANK0_BIT     (1 << 8)
 #define RP2040_RESET_PIO0_BIT           (1 << 10)
 #define RP2040_RESET_PLL_SYS_BIT        (1 << 12)
+#define RP2040_RESET_PLL_USB_BIT        (1 << 13)
+#define RP2040_RESET_USBCTRL_BIT        (1 << 24)
+
+/* === External IRQ Bitmasks (NVIC) === */
+#define RP2040_IRQ_USBCTRL_BIT          (1 << 5)
 
 /* === IO_QSPI & SIO Registers for BOOTSEL Sampling === */
 #define RP2040_IO_QSPI_SS_CTRL_ADDR     (RP2040_IO_QSPI_BASE + 0x0C)

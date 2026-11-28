@@ -32,6 +32,10 @@ def main() -> int:
     with open(in_path, "rb") as f:
         raw = f.read()
 
+    if len(raw) == 0:
+        sys.stderr.write(f"ERROR: boot2 payload is empty: {in_path}\n")
+        return 1
+
     if len(raw) > 252:
         sys.stderr.write(
             f"ERROR: boot2 payload is {len(raw)} bytes (maximum is 252 bytes)\n"

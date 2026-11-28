@@ -1,31 +1,22 @@
 /**
- * @file directives.h
- * @brief Documentation of compiler definition flags used in the project.
+ * @file      directives.h
+ * @brief     Documentation of compile-time configuration macros for `nil`.
+ * @details   Reference file only (not included directly by source files).
+ *            Override any directive via compiler flags (`-D<NAME>=<VAL>`).
  *
- * This file contains all relevant preprocessor macros that control
- * compilation options, with detailed explanations.
+ * @copyright (C) 2026, Manoel Augusto de Souza Serafim
+ *            All rights reserved.
+ *
+ * @author    Manoel Serafim
+ * @email     manoel.serafim@proton.me
+ * @github    https://github.com/manoel-serafim
  */
 
 /**
- * @def NIL_NO_GLOBAL_VARIABLES
- * @brief Disable initialization of the .data section.
- *
- * When defined, this flag disables the copying of the initialized
- * .data section (and SRAM-resident routines) from FLASH to SRAM during startup.
- *
- * Use this when the application does not use any initialized
- * global or static variables to reduce startup overhead.
+ * @def   NIL_USB_HID_LAYOUT_ABNT2
+ * @brief Selects the ASCII-to-HID translation table in `code/hal/usb/usb_hid.c`.
+ * @details
+ *        - `1U` (default): Brazilian Portuguese ABNT2 (`00010416`).
+ *        - `0U`: Standard US-QWERTY (`00000409`).
  */
-#define NIL_NO_GLOBAL_VARIABLES
-
-/**
- * @def NIL_NO_BSS_ZERO
- * @brief Disable zero initialization of the .bss section.
- *
- * When defined, this flag disables zeroing of the .bss section during
- * startup.
- *
- * Use this when the application guarantees .bss is already zero or
- * does not use uninitialized globals.
- */
-#define NIL_NO_BSS_ZERO
+#define NIL_USB_HID_LAYOUT_ABNT2 (1U)

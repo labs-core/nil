@@ -51,5 +51,7 @@ Module.symvers
 Mkfile.old
 dkms.conf
 
-# Generated stage-2 boot intermediates
+# Generated stage-2 boot intermediates & analysis outputs
 build/objects/
+*.uncrustify
+cppcheck_report.xml

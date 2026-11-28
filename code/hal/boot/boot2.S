@@ -63,13 +63,18 @@ boot2_:
   /* Re-enable SSI in continuous XIP mode */
   movs  r1, #1
   str   r1, [r3, #RP2040_SSI_SSIENR_OFFSET]
+  dsb
+  isb
 
-  /* Relocate VTOR to 0x10000100, load MSP and branch to reset_ */
+  /* Relocate VTOR to 0x10000100, load MSP and branch to reset_ (ARMv6-M B3.2.5) */
   ldr   r0, =(RP2040_XIP_BASE + 0x100)
   ldr   r1, =(RP2040_PPB_BASE + RP2040_PPB_VTOR_OFFSET)
   str   r0, [r1]
+  dsb
+  isb
   ldmia r0, {r0, r1}
   msr   msp, r0
+  isb
   bx    r1
 
   .ltorg

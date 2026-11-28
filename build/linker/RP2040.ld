@@ -70,3 +70,4 @@ ASSERT(SIZEOF(.boot2) == 256, "LINKING ERROR: .boot2 section must be exactly 256
 ASSERT(ADDR(.isr_vector) == 0x10000100, "LINKING ERROR: .isr_vector must be placed at 0x10000100 immediately following .boot2.")
 ASSERT(_edata > _sdata, "LINKING ERROR: .data section is empty or misconfigured — no global initialized variables found or section incorrectly defined.")
 ASSERT(_ebss > _sbss, "LINKING ERROR: .bss section is empty or misconfigured — no zero-initialized global variables found or section incorrectly defined.")
+ASSERT((_sidata + (_edata - _sdata)) <= 0x10008000, "LINKING ERROR: firmware image overlaps reserved config flash sector at 0x10008000.")
