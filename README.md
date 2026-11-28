@@ -10,9 +10,10 @@ Bare-metal application loader for ARM Cortex-M0+ cores targeting the RP2040 (Wav
 - **Onboard Button:** `BOOTSEL` button on `QSPI_SS_N` (sampled from SRAM critical section)
 
 ## Sample Application
-Above the bare-metal bringup (`code/scheduler/hooks/hook.c`), `nil` runs an interactive RGB engine using the onboard `WS2812B` LED and `BOOTSEL` button driven by a 1 kHz `SysTick_Handler` ISR:
-- **Short press (`BOOTSEL`):** Cycles through 5 animation modes — HSV Rainbow, Ocean Breathe, Cardiac Heartbeat, Ember Fire (Galois LFSR), and Cyber Strobe.
-- **Long hold (`BOOTSEL`):** Smoothly sweeps brightness up/down and locks the selected level upon release.
+Above the bare-metal bringup (`code/scheduler/hooks/hook.c` + `code/hal/usb/usb_hid.c`), `nil` enumerates the RP2040-Zero as a Full-Speed **USB 1.1 HID Keyboard + Consumer Control** device (`nil RP2040 HID Keyboard`), passively fingerprints the host OS (Windows, Linux, or macOS) during USB enumeration, and runs a deep-red fire animation on the onboard `WS2812B` LED paced by a 1 kHz `SysTick_Handler` ISR:
+- **Single tap (`BOOTSEL`):** Runs the layout-independent macro for the auto-detected OS to open `core.onl` (Windows: `Win+R` → `www.core.onl`; Linux: `AC Home` → `Ctrl+T` → `core.onl`; macOS: `Cmd+Space` → `safari` → `Cmd+L` → `core.onl`).
+- **Double tap (`BOOTSEL`):** Manual macOS fallback macro.
+- **Onboard `WS2812B` LED:** Continuously renders a red-dominant fire pattern with subtle fiery orange licks at comfortable brightness (`NIL_HOOK_LED_BRIGHTNESS` in `hook.c`).
 
 ## Build & Flash
 Requires LLVM (`clang`, `ld.lld`, `llvm-objcopy`, `llvm-objdump`), `make`, and `python3`:
@@ -20,10 +21,11 @@ Requires LLVM (`clang`, `ld.lld`, `llvm-objcopy`, `llvm-objdump`), `make`, and `
 ```sh
 cd build
 make
+make flash_uf2
 ```
 
 Artifacts are emitted to `build/images/`:
-- `NIL.uf2` — Drag-and-drop onto the `RPI-RP2` USB drive while holding `BOOTSEL`
+- `NIL.uf2` — Drag-and-drop onto the `RPI-RP2` USB drive while holding `BOOTSEL` (or run `make flash_uf2`)
 - `NIL.elf` — ELF image (usable with OpenOCD / GDB over SWD)
 - `NIL.bin` — Raw flash binary image (`0x10000000`)
 - `NIL.dump` — Disassembly listing
