@@ -1,21 +1,9 @@
-/**
- * @file      nil_config.h
- * @brief     Persistent multi-sequence flash configuration and WebHID protocol definitions.
- * @details   Defines the 4096-byte flash configuration block stored at
- *            `NIL_CFG_FLASH_ADDR` (`0x10008000`) supporting up to 10 colored
- *            sequences and the 64-byte WebHID command/status packet format.
- *
- * @copyright (C) 2026, Manoel Augusto de Souza Serafim
- *            All rights reserved.
- *
- * @author    Manoel Serafim
- * @email     manoel.serafim@proton.me
- * @github    https://github.com/manoel-serafim
- */
+/* (C) 2026 Manoel Serafim — persistent flash layout and WebHID protocol */
 #ifndef NIL_CONFIG_H_
 #define NIL_CONFIG_H_
 
 #include "types.h"
+#include "macro.h"
 
 #define NIL_CFG_FLASH_ADDR              (0x10008000U)
 #define NIL_CFG_FLASH_OFFSET            (0x00008000U)
@@ -28,30 +16,39 @@
 #define NIL_CFG_MAX_STEPS               (250U)
 #define NIL_CFG_MAX_TEXT_LEN            (2500U)
 
-#define NIL_CFG_FLAG_LAYOUT_US          (1U << 0)
-#define NIL_CFG_SLOT_FLAG_CUSTOM        (1U << 0)
+#define NIL_CFG_FLAG_LAYOUT_US          NIL_BIT(0)
+#define NIL_CFG_SLOT_FLAG_CUSTOM        NIL_BIT(0)
 
 #define NIL_CFG_FW_MAJOR                (1U)
-#define NIL_CFG_FW_MINOR                (5U)
+#define NIL_CFG_FW_MINOR                (6U)
 
-/* === Persistent Arbitrary Dump Region (16 KB at 0x10009000) === */
+/* Linker-allocated static dump offload region (0x10009000, all remaining 4 KB-aligned SRAM) */
 #define NIL_DUMP_FLASH_ADDR             (0x10009000U)
 #define NIL_DUMP_FLASH_OFFSET           (0x00009000U)
-#define NIL_DUMP_BLOCK_SIZE             (16384U) /* 4 x 4096-byte sectors */
 #define NIL_DUMP_HEADER_SIZE            (16U)
-#define NIL_DUMP_MAX_LEN                (NIL_DUMP_BLOCK_SIZE - NIL_DUMP_HEADER_SIZE)
 #define NIL_DUMP_MAGIC                  (0x444C494EU) /* "NILD" */
 #define NIL_DUMP_VERSION                (1U)
-#define NIL_DUMP_SLOT_INDEX             (NIL_CFG_MAX_SLOTS) /* 11th sequence (0-indexed: 10) */
+#define NIL_DUMP_SLOT_INDEX             (NIL_CFG_MAX_SLOTS)
 
-/* === Encoded Macro Opcodes === */
+extern uint8_t __dump_stage_start[];
+extern uint8_t __dump_stage_end[];
+
+NIL_ATTR_INLINE uint32_t NIL_DUMP_block_size(void)
+{
+    return (uint32_t) (__dump_stage_end - __dump_stage_start);
+}
+
+NIL_ATTR_INLINE uint32_t NIL_DUMP_max_len(void)
+{
+    return NIL_DUMP_block_size() - NIL_DUMP_HEADER_SIZE;
+}
+
 #define NIL_CFG_OP_END                  (0U)
 #define NIL_CFG_OP_KEY                  (1U)
 #define NIL_CFG_OP_CONSUMER             (2U)
 #define NIL_CFG_OP_TEXT                 (3U)
 #define NIL_CFG_OP_DELAY_MS             (4U)
 
-/* === WebHID Feature Report Commands (64 bytes) === */
 #define NIL_WEBHID_PACKET_SIZE          (64U)
 #define NIL_WEBHID_CMD_GET_INFO         (0x01U)
 #define NIL_WEBHID_CMD_READ_CFG_CHUNK   (0x02U)
@@ -75,36 +72,36 @@
 
 typedef struct __attribute__((packed))
 {
-    uint8_t r;
-    uint8_t g;
-    uint8_t b;
-    uint8_t step_count;
+    uint8_t  r;
+    uint8_t  g;
+    uint8_t  b;
+    uint8_t  step_count;
     uint16_t step_start;
     uint16_t flags;
 } NIL_CFG_slot_t;
 
 typedef struct __attribute__((packed))
 {
-    uint8_t op;
-    uint8_t mod;
-    uint8_t key;
-    uint8_t reserved;
+    uint8_t  op;
+    uint8_t  mod;
+    uint8_t  key;
+    uint8_t  reserved;
     uint16_t arg;
 } NIL_CFG_step_t;
 
 typedef struct __attribute__((packed))
 {
-    uint32_t magic;
-    uint16_t version;
-    uint16_t flags;
-    uint8_t led_brightness;
-    uint8_t slot_count;
-    uint8_t active_slot;
-    uint8_t reserved0;
-    uint32_t crc32;
+    uint32_t       magic;
+    uint16_t       version;
+    uint16_t       flags;
+    uint8_t        led_brightness;
+    uint8_t        slot_count;
+    uint8_t        active_slot;
+    uint8_t        reserved0;
+    uint32_t       crc32;
     NIL_CFG_slot_t slots[NIL_CFG_MAX_SLOTS];
     NIL_CFG_step_t steps[NIL_CFG_MAX_STEPS];
-    uint8_t text_pool[NIL_CFG_MAX_TEXT_LEN];
+    uint8_t        text_pool[NIL_CFG_MAX_TEXT_LEN];
 } NIL_CFG_block_t;
 
 typedef struct __attribute__((packed))
@@ -116,9 +113,14 @@ typedef struct __attribute__((packed))
     uint32_t crc32;
 } NIL_DUMP_header_t;
 
-_Static_assert(sizeof(NIL_CFG_slot_t) == 8U, "NIL_CFG_slot_t must be 8 bytes");
-_Static_assert(sizeof(NIL_CFG_step_t) == 6U, "NIL_CFG_step_t must be 6 bytes");
-_Static_assert(sizeof(NIL_CFG_block_t) == NIL_CFG_BLOCK_SIZE, "NIL_CFG_block_t must be 4096 bytes");
-_Static_assert(sizeof(NIL_DUMP_header_t) == NIL_DUMP_HEADER_SIZE, "NIL_DUMP_header_t must be 16 bytes");
+#define NIL_CFG_FLASH   ((const NIL_CFG_block_t *) NIL_CFG_FLASH_ADDR)
+#define NIL_DUMP_FLASH  ((const NIL_DUMP_header_t *) NIL_DUMP_FLASH_ADDR)
+#define NIL_DUMP_DATA   ((const uint8_t *) (NIL_DUMP_FLASH_ADDR + NIL_DUMP_HEADER_SIZE))
+
+_Static_assert(sizeof(NIL_CFG_slot_t) == 8U, "NIL_CFG_slot_t != 8B");
+_Static_assert(sizeof(NIL_CFG_step_t) == 6U, "NIL_CFG_step_t != 6B");
+_Static_assert(sizeof(NIL_CFG_block_t) == NIL_CFG_BLOCK_SIZE, "NIL_CFG_block_t != 4096B");
+_Static_assert(sizeof(NIL_DUMP_header_t) == NIL_DUMP_HEADER_SIZE, "NIL_DUMP_header_t != 16B");
+_Static_assert(NIL_IS_ALIGNED(NIL_CFG_BLOCK_SIZE, NIL_CFG_SECTOR_SIZE), "CFG not sector-aligned");
 
 #endif /* NIL_CONFIG_H_ */
