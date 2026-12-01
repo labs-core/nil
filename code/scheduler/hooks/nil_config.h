@@ -1,9 +1,9 @@
 /**
  * @file      nil_config.h
- * @brief     Persistent flash macro configuration and WebHID protocol definitions.
- * @details   Defines the 512-byte flash configuration block stored at
- *            `NIL_CFG_FLASH_ADDR` (`0x10008000`) and the 64-byte WebHID
- *            command/status packet format exchanged on USB Interface 1.
+ * @brief     Persistent multi-sequence flash configuration and WebHID protocol definitions.
+ * @details   Defines the 4096-byte flash configuration block stored at
+ *            `NIL_CFG_FLASH_ADDR` (`0x10008000`) supporting up to 10 colored
+ *            sequences and the 64-byte WebHID command/status packet format.
  *
  * @copyright (C) 2026, Manoel Augusto de Souza Serafim
  *            All rights reserved.
@@ -23,15 +23,26 @@
 #define NIL_CFG_BLOCK_SIZE              (4096U)
 
 #define NIL_CFG_MAGIC                   (0x434C494EU) /* "NILC" */
-#define NIL_CFG_VERSION                 (2U)
-#define NIL_CFG_MAX_STEPS               (255U)
-#define NIL_CFG_MAX_TEXT_LEN            (2534U)
+#define NIL_CFG_VERSION                 (3U)
+#define NIL_CFG_MAX_SLOTS               (10U)
+#define NIL_CFG_MAX_STEPS               (250U)
+#define NIL_CFG_MAX_TEXT_LEN            (2500U)
 
 #define NIL_CFG_FLAG_LAYOUT_US          (1U << 0)
-#define NIL_CFG_FLAG_CUSTOM_MACRO       (1U << 1)
+#define NIL_CFG_SLOT_FLAG_CUSTOM        (1U << 0)
 
 #define NIL_CFG_FW_MAJOR                (1U)
-#define NIL_CFG_FW_MINOR                (3U)
+#define NIL_CFG_FW_MINOR                (5U)
+
+/* === Persistent Arbitrary Dump Region (16 KB at 0x10009000) === */
+#define NIL_DUMP_FLASH_ADDR             (0x10009000U)
+#define NIL_DUMP_FLASH_OFFSET           (0x00009000U)
+#define NIL_DUMP_BLOCK_SIZE             (16384U) /* 4 x 4096-byte sectors */
+#define NIL_DUMP_HEADER_SIZE            (16U)
+#define NIL_DUMP_MAX_LEN                (NIL_DUMP_BLOCK_SIZE - NIL_DUMP_HEADER_SIZE)
+#define NIL_DUMP_MAGIC                  (0x444C494EU) /* "NILD" */
+#define NIL_DUMP_VERSION                (1U)
+#define NIL_DUMP_SLOT_INDEX             (NIL_CFG_MAX_SLOTS) /* 11th sequence (0-indexed: 10) */
 
 /* === Encoded Macro Opcodes === */
 #define NIL_CFG_OP_END                  (0U)
@@ -49,12 +60,28 @@
 #define NIL_WEBHID_CMD_ERASE_CFG        (0x05U)
 #define NIL_WEBHID_CMD_TRIGGER_MACRO    (0x06U)
 #define NIL_WEBHID_CMD_REBOOT_BOOTSEL   (0x07U)
+#define NIL_WEBHID_CMD_SET_ACTIVE_SLOT  (0x08U)
+#define NIL_WEBHID_CMD_GET_DUMP_INFO    (0x09U)
+#define NIL_WEBHID_CMD_READ_DUMP_CHUNK  (0x0AU)
+#define NIL_WEBHID_CMD_STAGE_DUMP_CHUNK (0x0BU)
+#define NIL_WEBHID_CMD_COMMIT_DUMP      (0x0CU)
+#define NIL_WEBHID_CMD_ERASE_DUMP       (0x0DU)
 
 #define NIL_WEBHID_STATUS_OK            (0x00U)
 #define NIL_WEBHID_STATUS_BUSY          (0x01U)
 #define NIL_WEBHID_STATUS_ERR_BAD_CMD   (0x02U)
 #define NIL_WEBHID_STATUS_ERR_BAD_ARG   (0x03U)
 #define NIL_WEBHID_STATUS_ERR_BAD_CRC   (0x04U)
+
+typedef struct __attribute__((packed))
+{
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t step_count;
+    uint16_t step_start;
+    uint16_t flags;
+} NIL_CFG_slot_t;
 
 typedef struct __attribute__((packed))
 {
@@ -71,15 +98,27 @@ typedef struct __attribute__((packed))
     uint16_t version;
     uint16_t flags;
     uint8_t led_brightness;
-    uint8_t step_count;
-    uint16_t text_len;
+    uint8_t slot_count;
+    uint8_t active_slot;
+    uint8_t reserved0;
     uint32_t crc32;
-    uint8_t reserved[16U];
+    NIL_CFG_slot_t slots[NIL_CFG_MAX_SLOTS];
     NIL_CFG_step_t steps[NIL_CFG_MAX_STEPS];
     uint8_t text_pool[NIL_CFG_MAX_TEXT_LEN];
 } NIL_CFG_block_t;
 
+typedef struct __attribute__((packed))
+{
+    uint32_t magic;
+    uint16_t version;
+    uint16_t flags;
+    uint32_t data_len;
+    uint32_t crc32;
+} NIL_DUMP_header_t;
+
+_Static_assert(sizeof(NIL_CFG_slot_t) == 8U, "NIL_CFG_slot_t must be 8 bytes");
 _Static_assert(sizeof(NIL_CFG_step_t) == 6U, "NIL_CFG_step_t must be 6 bytes");
 _Static_assert(sizeof(NIL_CFG_block_t) == NIL_CFG_BLOCK_SIZE, "NIL_CFG_block_t must be 4096 bytes");
+_Static_assert(sizeof(NIL_DUMP_header_t) == NIL_DUMP_HEADER_SIZE, "NIL_DUMP_header_t must be 16 bytes");
 
 #endif /* NIL_CONFIG_H_ */

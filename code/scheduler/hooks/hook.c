@@ -1,13 +1,11 @@
 /**
  * @file      hook.c
- * @brief     Cross-OS bare-metal USB HID application for the Waveshare RP2040-Zero.
+ * @brief     Multi-sequence USB HID application for the Waveshare RP2040-Zero.
  * @details   Enumerates the RP2040-Zero as a Full-Speed USB 1.1 HID Keyboard +
- *            Consumer Control device (`code/hal/usb/usb_hid.c`), passively
- *            fingerprints the host OS (Windows, Linux, or macOS) during USB
- *            enumeration, and triggers a layout-independent macro to open
- *            `core.onl` when `BOOTSEL` is tapped (with double-tap macOS manual
- *            fallback). Drives the onboard WS2812B LED with a deep-red
- *            flickering ember effect.
+ *            Consumer Control + Vendor WebHID device, supports up to 10 colored
+ *            sequences stored in flash (`0x10008000`), cycles the armed
+ *            sequence on single `BOOTSEL` click (updating WS2812B LED color),
+ *            and executes the armed sequence on double `BOOTSEL` click.
  *
  * @copyright (C) 2026, Manoel Augusto de Souza Serafim
  *            All rights reserved.
@@ -24,8 +22,8 @@
 
 /* === Application Constants === */
 #define NIL_HOOK_FRAME_PERIOD_MS      (16U)
-#define NIL_HOOK_DOUBLE_TAP_WINDOW_MS (320U)
-#define NIL_HOOK_DEFAULT_BRIGHTNESS   (64U) /* 0..255 default LED brightness scale */
+#define NIL_HOOK_DOUBLE_TAP_WINDOW_MS (350U)
+#define NIL_HOOK_DEFAULT_BRIGHTNESS   (9U)
 #define NIL_HOOK_REBOOT_DELAY_MS      (40U)
 
 typedef enum
@@ -34,7 +32,9 @@ typedef enum
     NIL_HOOK_PENDING_COMMIT_CFG     = 1U,
     NIL_HOOK_PENDING_ERASE_CFG      = 2U,
     NIL_HOOK_PENDING_TRIGGER_MACRO  = 3U,
-    NIL_HOOK_PENDING_REBOOT_BOOTSEL = 4U
+    NIL_HOOK_PENDING_REBOOT_BOOTSEL = 4U,
+    NIL_HOOK_PENDING_COMMIT_DUMP    = 5U,
+    NIL_HOOK_PENDING_ERASE_DUMP     = 6U
 } NIL_HOOK_pending_action_t;
 
 typedef void *(*NIL_ROM_table_lookup_fn)(uint16_t *table,
@@ -68,10 +68,6 @@ typedef struct
     const char *text;
 } NIL_HOOK_macro_step_t;
 
-/*
- * Cross-OS, layout-independent macros (no ':' or '/' so US, ABNT2, UK, DE, ES,
- * etc. all produce identical scan codes):
- */
 static const NIL_HOOK_macro_step_t NIL_HOOK_macro_windows[] = {
     { NIL_HOOK_MACRO_KEY,      NIL_USB_HID_MOD_LGUI, NIL_USB_HID_KEY_R, 0U,   NULL             },
     { NIL_HOOK_MACRO_DELAY_MS, 0U,                   0U,                400U, NULL             },
@@ -100,22 +96,22 @@ static const NIL_HOOK_macro_step_t NIL_HOOK_macro_macos[] = {
 };
 
 /* === Initialized Globals (.data) === */
-static uint16_t NIL_HOOK_lfsr_state = 0xACE1U;
-static uint8_t NIL_HOOK_flame_heat = 120U;
+static volatile uint8_t NIL_HOOK_led_brightness = NIL_HOOK_DEFAULT_BRIGHTNESS;
 
 /* === Zero-Initialized Globals (.bss) === */
 static volatile uint32_t NIL_HOOK_ticks_ms;
-static uint16_t NIL_HOOK_phase;
-static uint8_t NIL_HOOK_spark_boost;
-static uint8_t NIL_HOOK_led_brightness;
-
 static bool_t NIL_HOOK_has_cfg;
+static bool_t NIL_HOOK_has_dump;
+static volatile uint8_t NIL_HOOK_armed_slot;
 
 static uint8_t NIL_HOOK_web_stage_buf[NIL_CFG_BLOCK_SIZE];
+static uint8_t NIL_HOOK_dump_stage_buf[NIL_DUMP_BLOCK_SIZE];
 static volatile uint8_t NIL_HOOK_web_last_cmd;
 static volatile uint8_t NIL_HOOK_web_last_seq;
 static volatile uint8_t NIL_HOOK_web_last_status;
 static volatile uint16_t NIL_HOOK_web_read_offset;
+static volatile uint16_t NIL_HOOK_web_dump_read_offset;
+static volatile uint8_t NIL_HOOK_web_trigger_slot;
 static volatile NIL_HOOK_pending_action_t NIL_HOOK_pending_action;
 static volatile uint32_t NIL_HOOK_reboot_req_ms;
 
@@ -125,18 +121,6 @@ static const uint16_t NIL_HOOK_ws2812_pio_program[4U] = {
     0x1123U, /* 1: jmp !x, 3 side 1 [1] */
     0x1400U, /* 2: jmp 0 side 1 [4]     */
     0xA442U  /* 3: nop side 0 [4]       */
-};
-
-/* === 64-Step Full-Cycle Raised Sine LUT (0..255) === */
-static const uint8_t NIL_HOOK_sine_lut[64U] = {
-    128U, 140U, 152U, 165U, 176U, 188U, 198U, 208U,
-    218U, 226U, 234U, 240U, 245U, 250U, 253U, 254U,
-    255U, 254U, 253U, 250U, 245U, 240U, 234U, 226U,
-    218U, 208U, 198U, 188U, 176U, 165U, 152U, 140U,
-    128U, 115U, 103U,  90U,  79U,  67U,  57U,  47U,
-    37U,  29U,  21U,  15U,  10U,   5U,   2U,   1U,
-    0U,   1U,   2U,   5U,  10U,  15U,  21U,  29U,
-    37U,  47U,  57U,  67U,  79U,  90U, 103U, 115U
 };
 
 /**
@@ -177,39 +161,29 @@ static void NIL_HOOK_ws2812_init(void)
     {
     }
 
-    /* Configure GPIO16 pad for fast 4 mA digital output and route to PIO0 */
     PADS_BANK0->GPIO[RP2040_ZERO_WS2812_PIN] = PADS_BANK0_DRIVE_4MA |
                                                PADS_BANK0_SLEWFAST_BIT;
     IO_BANK0->GPIO[RP2040_ZERO_WS2812_PIN].CTRL = IO_BANK0_FUNCSEL_PIO0;
 
-    /* Halt SM0 and load the 4-instruction WS2812 program into PIO0 memory */
     PIO0->CTRL = 0U;
     for (uint32_t idx = 0U; idx < 4U; ++idx)
     {
         PIO0->INSTR_MEM[idx] = (uint32_t) NIL_HOOK_ws2812_pio_program[idx];
     }
 
-    /* 125 MHz / (800 kHz * 10 cycles/bit) = 15.625 => INT=15, FRAC=160 */
     PIO0->SM[0U].CLKDIV = (15U << PIO_SM_CLKDIV_INT_LSB) |
                           (160U << PIO_SM_CLKDIV_FRAC_LSB);
-
-    /* Wrap from instruction 3 back to instruction 0 */
     PIO0->SM[0U].EXECCTRL = (3U << PIO_SM_EXECCTRL_WRAP_TOP_LSB) |
                             (0U << PIO_SM_EXECCTRL_WRAP_BOTTOM_LSB);
-
-    /* Join TX FIFO (8 deep), shift left MSB-first, autopull every 24 bits */
     PIO0->SM[0U].SHIFTCTRL = PIO_SM_SHIFTCTRL_FJOIN_TX_BIT |
                              (24U << PIO_SM_SHIFTCTRL_PULL_THRESH_LSB) |
                              PIO_SM_SHIFTCTRL_OUT_SHIFTDIR_L |
                              PIO_SM_SHIFTCTRL_AUTOPULL_BIT;
-
-    /* Map side-set (1 pin) and set (1 pin) to GPIO16 */
     PIO0->SM[0U].PINCTRL = (1U << PIO_SM_PINCTRL_SIDESET_COUNT_LSB) |
                            (1U << PIO_SM_PINCTRL_SET_COUNT_LSB) |
                            (RP2040_ZERO_WS2812_PIN << PIO_SM_PINCTRL_SIDESET_BASE_LSB) |
                            (RP2040_ZERO_WS2812_PIN << PIO_SM_PINCTRL_SET_BASE_LSB);
 
-    /* Execute `set pindirs, 1` (0xE081) then `jmp 0` (0x0000) before enabling */
     PIO0->SM[0U].INSTR = 0xE081U;
     PIO0->SM[0U].INSTR = 0x0000U;
 
@@ -239,12 +213,6 @@ static void NIL_HOOK_ws2812_write_rgb(uint8_t r,
 /**
  * @internal
  * @brief   Sample the onboard BOOTSEL button safely from SRAM.
- * @details On the RP2040-Zero, BOOTSEL pulls QSPI_SS_N (flash chip select) low.
- *          This routine executes entirely out of SRAM (.ramfunc) with PRIMASK
- *          saved and interrupts masked, briefly tri-states QSPI_SS_N via
- *          OEOVER, reads SIO->GPIO_HI_IN, and restores normal QSPI flash
- *          control before restoring PRIMASK and returning to XIP code.
- * @return  NIL_TRUE if BOOTSEL is pressed, NIL_FALSE otherwise.
  */
 NIL_ATTR_NOINLINE
 NIL_ATTR_RAMFUNC
@@ -259,19 +227,14 @@ static bool_t NIL_HOOK_bootsel_read(void)
     NIL_IRQ_SAVE(primask);
     __asm__ volatile ("dsb\n\tisb" ::: "memory");
 
-    /* Force QSPI_SS_N output driver off (OEOVER = 0b10 -> Hi-Z) */
     *qspi_ss_clr = IO_QSPI_OEOVER_MASK;
     *qspi_ss_set = IO_QSPI_OEOVER_DISABLE;
 
-    /* Allow pull-up / 1 kOhm button pulldown RC to settle (~10 us at 125 MHz) */
     for (volatile uint32_t settle = 0U; settle < 200U; ++settle)
     {
     }
 
-    /* BOOTSEL is active-low on QSPI_SS (bit 1 of SIO->GPIO_HI_IN) */
     sampled = *gpio_hi_in;
-
-    /* Restore normal QSPI flash peripheral control (OEOVER = 0b00) */
     *qspi_ss_clr = IO_QSPI_OEOVER_MASK;
 
     __asm__ volatile ("dsb\n\tisb" ::: "memory");
@@ -282,70 +245,48 @@ static bool_t NIL_HOOK_bootsel_read(void)
 
 /**
  * @internal
- * @brief   Advance 16-bit Galois LFSR pseudo-random generator.
+ * @brief   Render solid armed-slot color on WS2812B (blinks softly while executing).
  */
-static uint8_t NIL_HOOK_lfsr_next_byte(void)
+static void NIL_HOOK_render_slot_led(uint8_t slot,
+                                     bool_t executing,
+                                     uint32_t now_ms)
 {
-    const uint16_t lsb = (uint16_t) (NIL_HOOK_lfsr_state & 1U);
+    uint8_t r = 255U;
+    uint8_t g = 0U;
+    uint8_t b = 0U;
 
-    NIL_HOOK_lfsr_state = (uint16_t) (NIL_HOOK_lfsr_state >> 1);
-    if (lsb != 0U)
+    if (slot == NIL_DUMP_SLOT_INDEX)
     {
-        NIL_HOOK_lfsr_state = (uint16_t) (NIL_HOOK_lfsr_state ^ 0xB400U);
+        r = 255U;
+        g = 255U;
+        b = 255U;
     }
-    return (uint8_t) (NIL_HOOK_lfsr_state & 0xFFU);
-}
-
-/**
- * @internal
- * @brief   Render one frame of deep red burning coals with subtle orange ember pulses.
- */
-static void NIL_HOOK_render_fire_frame(bool_t flare_active,
-                                       uint8_t *out_r,
-                                       uint8_t *out_g,
-                                       uint8_t *out_b)
-{
-    NIL_HOOK_phase = (uint16_t) (NIL_HOOK_phase + 1U);
-
-    const uint8_t rand_a = NIL_HOOK_lfsr_next_byte();
-    const uint8_t rand_b = NIL_HOOK_lfsr_next_byte();
-
-    const uint8_t swell = NIL_HOOK_sine_lut[(NIL_HOOK_phase >> 3) & 0x3FU];
-    const uint8_t target_heat = (uint8_t) (32U + (((uint32_t) rand_a * 223U) >> 8));
-    NIL_HOOK_flame_heat = (uint8_t) (((uint32_t) NIL_HOOK_flame_heat * 5U + (uint32_t) target_heat * 3U) >> 3);
-
-    if (rand_b > 235U)
+    else if (NIL_HOOK_has_cfg == NIL_TRUE)
     {
-        NIL_HOOK_spark_boost = 64U;
-    }
-    else if (NIL_HOOK_spark_boost > 4U)
-    {
-        NIL_HOOK_spark_boost = (uint8_t) (NIL_HOOK_spark_boost - 4U);
-    }
-    else
-    {
-        NIL_HOOK_spark_boost = 0U;
+        const NIL_CFG_block_t *const cfg = (const NIL_CFG_block_t *) NIL_CFG_FLASH_ADDR;
+        if (slot < cfg->slot_count)
+        {
+            r = cfg->slots[slot].r;
+            g = cfg->slots[slot].g;
+            b = cfg->slots[slot].b;
+        }
     }
 
-    uint32_t warmth = (((uint32_t) NIL_HOOK_flame_heat * 5U) + ((uint32_t) swell * 3U)) >> 3;
-    warmth += (uint32_t) NIL_HOOK_spark_boost;
-    if (flare_active == NIL_TRUE)
+    uint32_t scale = (uint32_t) NIL_HOOK_led_brightness;
+    if ((executing == NIL_TRUE) && (((now_ms >> 6) & 1U) == 0U))
     {
-        warmth += 72U;
+        scale = scale >> 2;
     }
-    if (warmth > 255U)
+    else if ((slot == NIL_DUMP_SLOT_INDEX) &&
+             (NIL_HOOK_has_dump == NIL_FALSE) &&
+             (((now_ms >> 9) & 1U) == 0U))
     {
-        warmth = 255U;
+        scale = scale >> 2;
     }
 
-    const uint32_t w2 = (warmth * warmth) >> 8;
-    const uint32_t w3 = (w2 * warmth) >> 8;
-    const uint32_t red = 140U + ((warmth * 115U) >> 8);
-    const uint32_t green = (w3 * 28U) >> 8;
-
-    *out_r = (uint8_t) ((red * (uint32_t) NIL_HOOK_led_brightness) >> 8);
-    *out_g = (uint8_t) ((green * (uint32_t) NIL_HOOK_led_brightness) >> 8);
-    *out_b = 0U;
+    NIL_HOOK_ws2812_write_rgb((uint8_t) (((uint32_t) r * scale) >> 8),
+                              (uint8_t) (((uint32_t) g * scale) >> 8),
+                              (uint8_t) (((uint32_t) b * scale) >> 8));
 }
 
 /**
@@ -378,7 +319,7 @@ static uint32_t NIL_HOOK_crc32(const uint8_t *data,
 
 /**
  * @internal
- * @brief   Validate a 4096-byte NILC flash configuration block.
+ * @brief   Validate a 4096-byte NILC v3 multi-sequence configuration block.
  */
 static bool_t NIL_HOOK_validate_cfg_bytes(const uint8_t *raw)
 {
@@ -386,10 +327,20 @@ static bool_t NIL_HOOK_validate_cfg_bytes(const uint8_t *raw)
 
     if ((cfg->magic != NIL_CFG_MAGIC) ||
         (cfg->version != NIL_CFG_VERSION) ||
-        (cfg->step_count > NIL_CFG_MAX_STEPS) ||
-        (cfg->text_len > NIL_CFG_MAX_TEXT_LEN))
+        (cfg->slot_count == 0U) ||
+        (cfg->slot_count > NIL_CFG_MAX_SLOTS) ||
+        (cfg->active_slot >= cfg->slot_count))
     {
         return NIL_FALSE;
+    }
+
+    for (uint8_t s = 0U; s < cfg->slot_count; ++s)
+    {
+        const uint32_t end = (uint32_t) cfg->slots[s].step_start + (uint32_t) cfg->slots[s].step_count;
+        if (end > NIL_CFG_MAX_STEPS)
+        {
+            return NIL_FALSE;
+        }
     }
 
     const uint32_t computed_crc = NIL_HOOK_crc32(&raw[16U], NIL_CFG_BLOCK_SIZE - 16U);
@@ -403,6 +354,54 @@ static bool_t NIL_HOOK_validate_cfg_bytes(const uint8_t *raw)
 
 /**
  * @internal
+ * @brief   Return total configured slot count (1 when unconfigured).
+ */
+static uint8_t NIL_HOOK_get_slot_count(void)
+{
+    if (NIL_HOOK_has_cfg == NIL_TRUE)
+    {
+        const NIL_CFG_block_t *const cfg = (const NIL_CFG_block_t *) NIL_CFG_FLASH_ADDR;
+        return cfg->slot_count;
+    }
+    return 1U;
+}
+
+/**
+ * @internal
+ * @brief   Validate a NILD arbitrary dump block (header + CRC-32 over payload).
+ */
+static bool_t NIL_HOOK_validate_dump_bytes(const uint8_t *raw)
+{
+    const NIL_DUMP_header_t *const hdr = (const NIL_DUMP_header_t *) raw;
+
+    if ((hdr->magic != NIL_DUMP_MAGIC) ||
+        (hdr->version != NIL_DUMP_VERSION) ||
+        (hdr->data_len > NIL_DUMP_MAX_LEN))
+    {
+        return NIL_FALSE;
+    }
+
+    const uint32_t computed_crc = NIL_HOOK_crc32(&raw[NIL_DUMP_HEADER_SIZE], hdr->data_len);
+    if (computed_crc != hdr->crc32)
+    {
+        return NIL_FALSE;
+    }
+
+    return NIL_TRUE;
+}
+
+/**
+ * @internal
+ * @brief   Validate dump region directly in XIP flash (0x10009000).
+ */
+static void NIL_HOOK_load_flash_dump(void)
+{
+    const uint8_t *const flash_raw = (const uint8_t *) NIL_DUMP_FLASH_ADDR;
+    NIL_HOOK_has_dump = NIL_HOOK_validate_dump_bytes(flash_raw);
+}
+
+/**
+ * @internal
  * @brief   Validate configuration block directly in XIP flash (0x10008000).
  */
 static void NIL_HOOK_load_flash_config(void)
@@ -412,6 +411,7 @@ static void NIL_HOOK_load_flash_config(void)
     if (NIL_HOOK_validate_cfg_bytes(flash_raw) == NIL_FALSE)
     {
         NIL_HOOK_has_cfg = NIL_FALSE;
+        NIL_HOOK_armed_slot = 0U;
         NIL_HOOK_led_brightness = NIL_HOOK_DEFAULT_BRIGHTNESS;
         NIL_USB_HID_set_layout_us((NIL_USB_HID_LAYOUT_ABNT2 == 0U) ? NIL_TRUE : NIL_FALSE);
         return;
@@ -419,6 +419,7 @@ static void NIL_HOOK_load_flash_config(void)
 
     const NIL_CFG_block_t *const cfg = (const NIL_CFG_block_t *) NIL_CFG_FLASH_ADDR;
     NIL_HOOK_has_cfg = NIL_TRUE;
+    NIL_HOOK_armed_slot = cfg->active_slot;
     NIL_HOOK_led_brightness = cfg->led_brightness;
     NIL_USB_HID_set_layout_us(((cfg->flags & NIL_CFG_FLAG_LAYOUT_US) != 0U)
                               ? NIL_TRUE
@@ -443,7 +444,7 @@ static void *NIL_HOOK_rom_func_lookup(uint8_t c0,
 
 /**
  * @internal
- * @brief   Execute RP2040 BootROM flash erase + optional 512-byte program from SRAM.
+ * @brief   Execute RP2040 BootROM flash erase + optional program from SRAM.
  */
 NIL_ATTR_NOINLINE
 NIL_ATTR_RAMFUNC
@@ -453,7 +454,10 @@ static void NIL_HOOK_flash_exec_ram(NIL_ROM_void_fn connect_internal_flash,
                                     NIL_ROM_flash_prog_fn flash_range_program,
                                     NIL_ROM_void_fn flash_flush_cache,
                                     NIL_ROM_void_fn flash_enter_cmd_xip,
+                                    uint32_t flash_offset,
+                                    uint32_t erase_len,
                                     const uint8_t *sram_block,
+                                    uint32_t prog_len,
                                     bool_t erase_only)
 {
     uint32_t primask;
@@ -462,10 +466,10 @@ static void NIL_HOOK_flash_exec_ram(NIL_ROM_void_fn connect_internal_flash,
 
     connect_internal_flash();
     flash_exit_xip();
-    flash_range_erase(NIL_CFG_FLASH_OFFSET, NIL_CFG_SECTOR_SIZE, 65536U, 0xD8U);
-    if (erase_only == NIL_FALSE)
+    flash_range_erase(flash_offset, erase_len, 65536U, 0xD8U);
+    if ((erase_only == NIL_FALSE) && (prog_len > 0U))
     {
-        flash_range_program(NIL_CFG_FLASH_OFFSET, sram_block, NIL_CFG_BLOCK_SIZE);
+        flash_range_program(flash_offset, sram_block, prog_len);
     }
     flash_flush_cache();
     flash_enter_cmd_xip();
@@ -476,10 +480,13 @@ static void NIL_HOOK_flash_exec_ram(NIL_ROM_void_fn connect_internal_flash,
 
 /**
  * @internal
- * @brief   Write or erase the 512-byte NILC config sector at 0x10008000.
+ * @brief   Write or erase a sector-aligned flash range via RP2040 BootROM.
  */
-static void NIL_HOOK_flash_update_config(const uint8_t *sram_block,
-                                         bool_t erase_only)
+static void NIL_HOOK_flash_update_range(uint32_t flash_offset,
+                                        uint32_t erase_len,
+                                        const uint8_t *sram_block,
+                                        uint32_t prog_len,
+                                        bool_t erase_only)
 {
     const NIL_ROM_void_fn connect_internal_flash =
         (NIL_ROM_void_fn) NIL_HOOK_rom_func_lookup((uint8_t) 'I', (uint8_t) 'F');
@@ -500,8 +507,62 @@ static void NIL_HOOK_flash_update_config(const uint8_t *sram_block,
                             flash_range_program,
                             flash_flush_cache,
                             flash_enter_cmd_xip,
+                            flash_offset,
+                            erase_len,
                             sram_block,
+                            prog_len,
                             erase_only);
+}
+
+/**
+ * @internal
+ * @brief   Write or erase the 4096-byte NILC config sector at 0x10008000.
+ */
+static void NIL_HOOK_flash_update_config(const uint8_t *sram_block,
+                                         bool_t erase_only)
+{
+    NIL_HOOK_flash_update_range(NIL_CFG_FLASH_OFFSET,
+                                NIL_CFG_SECTOR_SIZE,
+                                sram_block,
+                                NIL_CFG_BLOCK_SIZE,
+                                erase_only);
+}
+
+/**
+ * @internal
+ * @brief   Write or erase the NILD arbitrary dump region at 0x10009000.
+ */
+static void NIL_HOOK_flash_update_dump(const uint8_t *sram_block,
+                                       bool_t erase_only)
+{
+    uint32_t erase_len = NIL_DUMP_BLOCK_SIZE;
+    uint32_t prog_len = 0U;
+
+    if (erase_only == NIL_FALSE)
+    {
+        const NIL_DUMP_header_t *const hdr = (const NIL_DUMP_header_t *) sram_block;
+        const uint32_t total_bytes = NIL_DUMP_HEADER_SIZE + hdr->data_len;
+        erase_len = (total_bytes + (NIL_CFG_SECTOR_SIZE - 1U)) & ~(NIL_CFG_SECTOR_SIZE - 1U);
+        prog_len = (total_bytes + 255U) & ~255U;
+        if (erase_len < NIL_CFG_SECTOR_SIZE)
+        {
+            erase_len = NIL_CFG_SECTOR_SIZE;
+        }
+        if (erase_len > NIL_DUMP_BLOCK_SIZE)
+        {
+            erase_len = NIL_DUMP_BLOCK_SIZE;
+        }
+        if (prog_len > NIL_DUMP_BLOCK_SIZE)
+        {
+            prog_len = NIL_DUMP_BLOCK_SIZE;
+        }
+    }
+
+    NIL_HOOK_flash_update_range(NIL_DUMP_FLASH_OFFSET,
+                                erase_len,
+                                sram_block,
+                                prog_len,
+                                erase_only);
 }
 
 /**
@@ -592,8 +653,90 @@ static void NIL_HOOK_web_rx_handler(const uint8_t *rx_pkt,
             break;
 
         case NIL_WEBHID_CMD_TRIGGER_MACRO:
+            NIL_HOOK_web_trigger_slot = ((arg0 < (uint16_t) NIL_HOOK_get_slot_count()) ||
+                                         (arg0 == (uint16_t) NIL_DUMP_SLOT_INDEX))
+                                        ? (uint8_t) arg0
+                                        : NIL_HOOK_armed_slot;
             NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_OK;
             NIL_HOOK_pending_action = NIL_HOOK_PENDING_TRIGGER_MACRO;
+            break;
+
+        case NIL_WEBHID_CMD_SET_ACTIVE_SLOT:
+            if ((arg0 >= (uint16_t) NIL_HOOK_get_slot_count()) &&
+                (arg0 != (uint16_t) NIL_DUMP_SLOT_INDEX))
+            {
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_ERR_BAD_ARG;
+            }
+            else
+            {
+                NIL_HOOK_armed_slot = (uint8_t) arg0;
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_OK;
+            }
+            break;
+
+        case NIL_WEBHID_CMD_GET_DUMP_INFO:
+            NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_OK;
+            break;
+
+        case NIL_WEBHID_CMD_READ_DUMP_CHUNK:
+            if (arg0 >= NIL_DUMP_BLOCK_SIZE)
+            {
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_ERR_BAD_ARG;
+            }
+            else
+            {
+                NIL_HOOK_web_dump_read_offset = arg0;
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_OK;
+            }
+            break;
+
+        case NIL_WEBHID_CMD_STAGE_DUMP_CHUNK:
+        {
+            if (rx_len < 5U)
+            {
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_ERR_BAD_ARG;
+                break;
+            }
+            const uint8_t chunk_len = rx_pkt[4U];
+            if ((chunk_len == 0U) ||
+                (chunk_len > 48U) ||
+                ((uint32_t) arg0 + (uint32_t) chunk_len > NIL_DUMP_BLOCK_SIZE) ||
+                (rx_len < (uint16_t) (5U + (uint16_t) chunk_len)))
+            {
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_ERR_BAD_ARG;
+                break;
+            }
+            if (arg0 == 0U)
+            {
+                volatile uint8_t *const dst = NIL_HOOK_dump_stage_buf;
+                for (uint32_t idx = 0U; idx < NIL_DUMP_BLOCK_SIZE; ++idx)
+                {
+                    dst[idx] = 0U;
+                }
+            }
+            for (uint16_t idx = 0U; idx < (uint16_t) chunk_len; ++idx)
+            {
+                NIL_HOOK_dump_stage_buf[(uint32_t) arg0 + (uint32_t) idx] = rx_pkt[5U + idx];
+            }
+            NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_OK;
+            break;
+        }
+
+        case NIL_WEBHID_CMD_COMMIT_DUMP:
+            if (NIL_HOOK_validate_dump_bytes(NIL_HOOK_dump_stage_buf) == NIL_FALSE)
+            {
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_ERR_BAD_CRC;
+            }
+            else
+            {
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_BUSY;
+                NIL_HOOK_pending_action = NIL_HOOK_PENDING_COMMIT_DUMP;
+            }
+            break;
+
+        case NIL_WEBHID_CMD_ERASE_DUMP:
+            NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_BUSY;
+            NIL_HOOK_pending_action = NIL_HOOK_PENDING_ERASE_DUMP;
             break;
 
         case NIL_WEBHID_CMD_REBOOT_BOOTSEL:
@@ -625,12 +768,11 @@ static void NIL_HOOK_web_tx_handler(uint8_t *tx_pkt)
     tx_pkt[6U] = (NIL_HOOK_has_cfg == NIL_TRUE) ? 1U : 0U;
     tx_pkt[7U] = (NIL_USB_HID_get_layout_us() == NIL_TRUE) ? 1U : 0U;
     tx_pkt[8U] = NIL_HOOK_led_brightness;
-    tx_pkt[9U] = (NIL_HOOK_has_cfg == NIL_TRUE) ? cfg->step_count : 0U;
+    tx_pkt[9U] = NIL_HOOK_get_slot_count();
+    tx_pkt[10U] = NIL_HOOK_armed_slot;
+    tx_pkt[11U] = (NIL_HOOK_has_dump == NIL_TRUE) ? 1U : 0U;
 
-    const uint16_t text_len = (NIL_HOOK_has_cfg == NIL_TRUE) ? cfg->text_len : 0U;
     const uint32_t crc32 = (NIL_HOOK_has_cfg == NIL_TRUE) ? cfg->crc32 : 0U;
-    tx_pkt[10U] = (uint8_t) (text_len & 0xFFU);
-    tx_pkt[11U] = (uint8_t) (text_len >> 8);
     tx_pkt[12U] = (uint8_t) (crc32 & 0xFFU);
     tx_pkt[13U] = (uint8_t) ((crc32 >> 8) & 0xFFU);
     tx_pkt[14U] = (uint8_t) ((crc32 >> 16) & 0xFFU);
@@ -651,74 +793,50 @@ static void NIL_HOOK_web_tx_handler(uint8_t *tx_pkt)
             tx_pkt[16U + idx] = src[off + idx];
         }
     }
-}
-
-/**
- * @internal
- * @brief   Return NIL_TRUE if a valid custom flash macro is active.
- */
-static bool_t NIL_HOOK_has_custom_macro(void)
-{
-    const NIL_CFG_block_t *const cfg = (const NIL_CFG_block_t *) NIL_CFG_FLASH_ADDR;
-    return ((NIL_HOOK_has_cfg == NIL_TRUE) &&
-            ((cfg->flags & NIL_CFG_FLAG_CUSTOM_MACRO) != 0U) &&
-            (cfg->step_count > 0U))
-           ? NIL_TRUE
-           : NIL_FALSE;
-}
-
-/**
- * @internal
- * @brief   Fetch a macro step from either XIP flash config or built-in ROM macro.
- */
-static void NIL_HOOK_fetch_macro_step(const NIL_HOOK_macro_step_t *active_macro,
-                                      bool_t active_is_custom,
-                                      uint32_t step_idx,
-                                      NIL_HOOK_macro_step_t *out_step)
-{
-    if (active_is_custom == NIL_FALSE)
+    else if (NIL_HOOK_web_last_cmd == NIL_WEBHID_CMD_GET_DUMP_INFO)
     {
-        *out_step = active_macro[step_idx];
-        return;
+        const NIL_DUMP_header_t *const dhdr = (const NIL_DUMP_header_t *) NIL_DUMP_FLASH_ADDR;
+        const uint32_t dlen = (NIL_HOOK_has_dump == NIL_TRUE) ? dhdr->data_len : 0U;
+        const uint32_t dcrc = (NIL_HOOK_has_dump == NIL_TRUE) ? dhdr->crc32 : 0U;
+        const uint32_t dmax = NIL_DUMP_MAX_LEN;
+
+        tx_pkt[16U] = (NIL_HOOK_has_dump == NIL_TRUE) ? 1U : 0U;
+        tx_pkt[17U] = 0U;
+        tx_pkt[18U] = 0U;
+        tx_pkt[19U] = 0U;
+        tx_pkt[20U] = (uint8_t) (dlen & 0xFFU);
+        tx_pkt[21U] = (uint8_t) ((dlen >> 8) & 0xFFU);
+        tx_pkt[22U] = (uint8_t) ((dlen >> 16) & 0xFFU);
+        tx_pkt[23U] = (uint8_t) ((dlen >> 24) & 0xFFU);
+        tx_pkt[24U] = (uint8_t) (dcrc & 0xFFU);
+        tx_pkt[25U] = (uint8_t) ((dcrc >> 8) & 0xFFU);
+        tx_pkt[26U] = (uint8_t) ((dcrc >> 16) & 0xFFU);
+        tx_pkt[27U] = (uint8_t) ((dcrc >> 24) & 0xFFU);
+        tx_pkt[28U] = (uint8_t) (dmax & 0xFFU);
+        tx_pkt[29U] = (uint8_t) ((dmax >> 8) & 0xFFU);
+        tx_pkt[30U] = (uint8_t) ((dmax >> 16) & 0xFFU);
+        tx_pkt[31U] = (uint8_t) ((dmax >> 24) & 0xFFU);
     }
-
-    const NIL_CFG_block_t *const cfg = (const NIL_CFG_block_t *) NIL_CFG_FLASH_ADDR;
-    if ((NIL_HOOK_has_cfg == NIL_FALSE) || (step_idx >= (uint32_t) cfg->step_count))
+    else if ((NIL_HOOK_web_last_cmd == NIL_WEBHID_CMD_READ_DUMP_CHUNK) &&
+             (NIL_HOOK_web_dump_read_offset < NIL_DUMP_BLOCK_SIZE))
     {
-        out_step->op = NIL_HOOK_MACRO_END;
-        out_step->mod = 0U;
-        out_step->key = 0U;
-        out_step->arg = 0U;
-        out_step->text = NULL;
-        return;
-    }
-
-    const NIL_CFG_step_t *const src = &cfg->steps[step_idx];
-    out_step->mod = src->mod;
-    out_step->key = src->key;
-    out_step->arg = src->arg;
-    out_step->text = NULL;
-
-    switch (src->op)
-    {
-        case NIL_CFG_OP_KEY:      out_step->op = NIL_HOOK_MACRO_KEY;      break;
-        case NIL_CFG_OP_CONSUMER: out_step->op = NIL_HOOK_MACRO_CONSUMER; break;
-        case NIL_CFG_OP_DELAY_MS: out_step->op = NIL_HOOK_MACRO_DELAY_MS; break;
-        case NIL_CFG_OP_TEXT:
-            out_step->op = NIL_HOOK_MACRO_TEXT;
-            out_step->text = (src->arg < cfg->text_len)
-                             ? (const char *) &cfg->text_pool[src->arg]
-                             : "";
-            break;
-        default:
-            out_step->op = NIL_HOOK_MACRO_END;
-            break;
+        const uint8_t *const src = (const uint8_t *) NIL_DUMP_FLASH_ADDR;
+        const uint16_t off = NIL_HOOK_web_dump_read_offset;
+        uint16_t rem = (uint16_t) (NIL_DUMP_BLOCK_SIZE - off);
+        if (rem > 48U)
+        {
+            rem = 48U;
+        }
+        for (uint16_t idx = 0U; idx < rem; ++idx)
+        {
+            tx_pkt[16U + idx] = src[off + idx];
+        }
     }
 }
 
 /**
  * @internal
- * @brief   Select the appropriate built-in macro for the auto-detected host OS.
+ * @brief   Select the built-in OS macro when a slot has no custom steps.
  */
 static const NIL_HOOK_macro_step_t *NIL_HOOK_select_auto_macro(void)
 {
@@ -738,6 +856,80 @@ static const NIL_HOOK_macro_step_t *NIL_HOOK_select_auto_macro(void)
 }
 
 /**
+ * @internal
+ * @brief   Return NIL_TRUE if `slot` has custom steps configured in XIP flash.
+ */
+static bool_t NIL_HOOK_slot_has_custom_macro(uint8_t slot)
+{
+    if (NIL_HOOK_has_cfg == NIL_FALSE)
+    {
+        return NIL_FALSE;
+    }
+    const NIL_CFG_block_t *const cfg = (const NIL_CFG_block_t *) NIL_CFG_FLASH_ADDR;
+    if (slot >= cfg->slot_count)
+    {
+        return NIL_FALSE;
+    }
+    return (((cfg->slots[slot].flags & NIL_CFG_SLOT_FLAG_CUSTOM) != 0U) &&
+            (cfg->slots[slot].step_count > 0U))
+           ? NIL_TRUE
+           : NIL_FALSE;
+}
+
+/**
+ * @internal
+ * @brief   Fetch a macro step from either XIP flash slot or built-in OS macro.
+ */
+static void NIL_HOOK_fetch_macro_step(const NIL_HOOK_macro_step_t *active_macro,
+                                      bool_t active_is_custom,
+                                      uint8_t active_slot,
+                                      uint32_t step_idx,
+                                      NIL_HOOK_macro_step_t *out_step)
+{
+    if (active_is_custom == NIL_FALSE)
+    {
+        *out_step = active_macro[step_idx];
+        return;
+    }
+
+    const NIL_CFG_block_t *const cfg = (const NIL_CFG_block_t *) NIL_CFG_FLASH_ADDR;
+    if ((NIL_HOOK_has_cfg == NIL_FALSE) ||
+        (active_slot >= cfg->slot_count) ||
+        (step_idx >= (uint32_t) cfg->slots[active_slot].step_count))
+    {
+        out_step->op = NIL_HOOK_MACRO_END;
+        out_step->mod = 0U;
+        out_step->key = 0U;
+        out_step->arg = 0U;
+        out_step->text = NULL;
+        return;
+    }
+
+    const uint32_t abs_idx = (uint32_t) cfg->slots[active_slot].step_start + step_idx;
+    const NIL_CFG_step_t *const src = &cfg->steps[abs_idx];
+    out_step->mod = src->mod;
+    out_step->key = src->key;
+    out_step->arg = src->arg;
+    out_step->text = NULL;
+
+    switch (src->op)
+    {
+        case NIL_CFG_OP_KEY:      out_step->op = NIL_HOOK_MACRO_KEY;      break;
+        case NIL_CFG_OP_CONSUMER: out_step->op = NIL_HOOK_MACRO_CONSUMER; break;
+        case NIL_CFG_OP_DELAY_MS: out_step->op = NIL_HOOK_MACRO_DELAY_MS; break;
+        case NIL_CFG_OP_TEXT:
+            out_step->op = NIL_HOOK_MACRO_TEXT;
+            out_step->text = (src->arg < NIL_CFG_MAX_TEXT_LEN)
+                             ? (const char *) &cfg->text_pool[src->arg]
+                             : "";
+            break;
+        default:
+            out_step->op = NIL_HOOK_MACRO_END;
+            break;
+    }
+}
+
+/**
  * @brief   Application hook entry point called from reset_.
  */
 void hook(void)
@@ -750,12 +942,16 @@ void hook(void)
     bool_t tap_pending = NIL_FALSE;
     const NIL_HOOK_macro_step_t *active_macro = NULL;
     bool_t active_is_custom = NIL_FALSE;
+    bool_t active_is_dump = NIL_FALSE;
+    uint32_t dump_data_len = 0U;
+    uint8_t running_slot = 0U;
     bool_t macro_waiting = NIL_FALSE;
     bool_t release_next = NIL_FALSE;
     uint32_t macro_step_idx = 0U;
     uint32_t macro_text_idx = 0U;
 
     NIL_HOOK_load_flash_config();
+    NIL_HOOK_load_flash_dump();
     NIL_HOOK_ws2812_init();
     NIL_HOOK_systick_init();
     NIL_USB_HID_set_web_callbacks(NIL_HOOK_web_rx_handler, NIL_HOOK_web_tx_handler);
@@ -765,7 +961,6 @@ void hook(void)
     {
         const uint32_t now = NIL_HOOK_ticks_ms;
 
-        /* Handle deferred WebHID flash/reboot actions safely outside USB ISR */
         if (NIL_HOOK_pending_action != NIL_HOOK_PENDING_NONE)
         {
             const NIL_HOOK_pending_action_t action = NIL_HOOK_pending_action;
@@ -783,18 +978,49 @@ void hook(void)
                 NIL_HOOK_load_flash_config();
                 NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_OK;
             }
+            else if (action == NIL_HOOK_PENDING_COMMIT_DUMP)
+            {
+                NIL_HOOK_pending_action = NIL_HOOK_PENDING_NONE;
+                NIL_HOOK_flash_update_dump(NIL_HOOK_dump_stage_buf, NIL_FALSE);
+                NIL_HOOK_load_flash_dump();
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_OK;
+            }
+            else if (action == NIL_HOOK_PENDING_ERASE_DUMP)
+            {
+                NIL_HOOK_pending_action = NIL_HOOK_PENDING_NONE;
+                NIL_HOOK_flash_update_dump(NIL_HOOK_dump_stage_buf, NIL_TRUE);
+                NIL_HOOK_load_flash_dump();
+                NIL_HOOK_web_last_status = NIL_WEBHID_STATUS_OK;
+            }
             else if (action == NIL_HOOK_PENDING_TRIGGER_MACRO)
             {
                 NIL_HOOK_pending_action = NIL_HOOK_PENDING_NONE;
-                if ((active_macro == NULL) && (active_is_custom == NIL_FALSE))
+                if ((active_macro == NULL) && (active_is_custom == NIL_FALSE) && (active_is_dump == NIL_FALSE))
                 {
                     tap_pending = NIL_FALSE;
-                    active_is_custom = NIL_HOOK_has_custom_macro();
-                    active_macro = (active_is_custom == NIL_TRUE) ? NULL : NIL_HOOK_select_auto_macro();
+                    running_slot = NIL_HOOK_web_trigger_slot;
+                    NIL_HOOK_armed_slot = running_slot;
                     macro_waiting = NIL_FALSE;
                     release_next = NIL_FALSE;
                     macro_step_idx = 0U;
                     macro_text_idx = 0U;
+                    if (running_slot == NIL_DUMP_SLOT_INDEX)
+                    {
+                        if (NIL_HOOK_has_dump == NIL_TRUE)
+                        {
+                            const NIL_DUMP_header_t *const dhdr = (const NIL_DUMP_header_t *) NIL_DUMP_FLASH_ADDR;
+                            if (dhdr->data_len > 0U)
+                            {
+                                active_is_dump = NIL_TRUE;
+                                dump_data_len = dhdr->data_len;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        active_is_custom = NIL_HOOK_slot_has_custom_macro(running_slot);
+                        active_macro = (active_is_custom == NIL_TRUE) ? NULL : NIL_HOOK_select_auto_macro();
+                    }
                 }
             }
             else if (action == NIL_HOOK_PENDING_REBOOT_BOOTSEL)
@@ -830,18 +1056,38 @@ void hook(void)
                 debounce_cnt = 0U;
                 btn_stable = raw_pressed;
 
-                if ((btn_stable == NIL_TRUE) && (active_macro == NULL) && (active_is_custom == NIL_FALSE))
+                if ((btn_stable == NIL_TRUE) &&
+                    (active_macro == NULL) &&
+                    (active_is_custom == NIL_FALSE) &&
+                    (active_is_dump == NIL_FALSE))
                 {
                     if (tap_pending == NIL_TRUE)
                     {
-                        /* Double tap: manual macOS fallback */
+                        /* Double press: execute the currently armed sequence */
                         tap_pending = NIL_FALSE;
-                        active_is_custom = NIL_FALSE;
-                        active_macro = NIL_HOOK_macro_macos;
+                        running_slot = NIL_HOOK_armed_slot;
                         macro_waiting = NIL_FALSE;
                         release_next = NIL_FALSE;
                         macro_step_idx = 0U;
                         macro_text_idx = 0U;
+                        if (running_slot == NIL_DUMP_SLOT_INDEX)
+                        {
+                            if (NIL_HOOK_has_dump == NIL_TRUE)
+                            {
+                                const NIL_DUMP_header_t *const dhdr =
+                                    (const NIL_DUMP_header_t *) NIL_DUMP_FLASH_ADDR;
+                                if (dhdr->data_len > 0U)
+                                {
+                                    active_is_dump = NIL_TRUE;
+                                    dump_data_len = dhdr->data_len;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            active_is_custom = NIL_HOOK_slot_has_custom_macro(running_slot);
+                            active_macro = (active_is_custom == NIL_TRUE) ? NULL : NIL_HOOK_select_auto_macro();
+                        }
                     }
                     else
                     {
@@ -856,38 +1102,104 @@ void hook(void)
             debounce_cnt = 0U;
         }
 
-        /* Single tap expires -> launch custom or auto-detected OS macro */
+        /* Single click expires -> cycle armed sequence (user slots + 11th dump slot) */
         if ((tap_pending == NIL_TRUE) &&
             (active_macro == NULL) &&
             (active_is_custom == NIL_FALSE) &&
+            (active_is_dump == NIL_FALSE) &&
             ((uint32_t) (now - first_tap_ms) >= NIL_HOOK_DOUBLE_TAP_WINDOW_MS))
         {
             tap_pending = NIL_FALSE;
-            active_is_custom = NIL_HOOK_has_custom_macro();
-            active_macro = (active_is_custom == NIL_TRUE) ? NULL : NIL_HOOK_select_auto_macro();
-            macro_waiting = NIL_FALSE;
-            release_next = NIL_FALSE;
-            macro_step_idx = 0U;
-            macro_text_idx = 0U;
+            const uint8_t count = NIL_HOOK_get_slot_count();
+            uint8_t next_slot;
+            if (NIL_HOOK_armed_slot == NIL_DUMP_SLOT_INDEX)
+            {
+                next_slot = 0U;
+            }
+            else
+            {
+                next_slot = (uint8_t) (NIL_HOOK_armed_slot + 1U);
+                if (next_slot >= count)
+                {
+                    next_slot = NIL_DUMP_SLOT_INDEX;
+                }
+            }
+            NIL_HOOK_armed_slot = next_slot;
         }
 
-        /* Abort any in-flight macro cleanly if USB resets or disconnects */
-        if (((active_macro != NULL) || (active_is_custom == NIL_TRUE)) &&
+        /* Abort any in-flight macro or dump cleanly if USB resets or disconnects */
+        if (((active_macro != NULL) || (active_is_custom == NIL_TRUE) || (active_is_dump == NIL_TRUE)) &&
             (NIL_USB_HID_is_configured() == NIL_FALSE))
         {
             active_macro = NULL;
             active_is_custom = NIL_FALSE;
+            active_is_dump = NIL_FALSE;
+            dump_data_len = 0U;
             macro_waiting = NIL_FALSE;
             release_next = NIL_FALSE;
             macro_step_idx = 0U;
             macro_text_idx = 0U;
         }
 
+        /* Non-blocking USB HID 11th sequence: stream stored arbitrary dump from XIP flash */
+        if (active_is_dump == NIL_TRUE)
+        {
+            if (NIL_USB_HID_is_ready() == NIL_TRUE)
+            {
+                const uint8_t *const dump_data =
+                    (const uint8_t *) (NIL_DUMP_FLASH_ADDR + NIL_DUMP_HEADER_SIZE);
+
+                if (release_next == NIL_TRUE)
+                {
+                    if (NIL_USB_HID_send_key(NIL_USB_HID_MOD_NONE, NIL_USB_HID_KEY_NONE) == NIL_TRUE)
+                    {
+                        release_next = NIL_FALSE;
+                        macro_text_idx = macro_text_idx + 1U;
+                        if (macro_text_idx >= dump_data_len)
+                        {
+                            active_is_dump = NIL_FALSE;
+                            macro_text_idx = 0U;
+                        }
+                    }
+                }
+                else if (macro_text_idx >= dump_data_len)
+                {
+                    active_is_dump = NIL_FALSE;
+                    macro_text_idx = 0U;
+                }
+                else
+                {
+                    const char ch = (char) dump_data[macro_text_idx];
+                    if ((ch == '\r') &&
+                        ((macro_text_idx + 1U) < dump_data_len) &&
+                        (dump_data[macro_text_idx + 1U] == (uint8_t) '\n'))
+                    {
+                        macro_text_idx = macro_text_idx + 1U;
+                    }
+                    else
+                    {
+                        uint8_t mod = NIL_USB_HID_MOD_NONE;
+                        uint8_t key = NIL_USB_HID_KEY_NONE;
+                        if (NIL_USB_HID_ascii_to_key(ch, &mod, &key) == NIL_TRUE)
+                        {
+                            if (NIL_USB_HID_send_key(mod, key) == NIL_TRUE)
+                            {
+                                release_next = NIL_TRUE;
+                            }
+                        }
+                        else
+                        {
+                            macro_text_idx = macro_text_idx + 1U;
+                        }
+                    }
+                }
+            }
+        }
         /* Non-blocking USB HID macro engine */
-        if ((active_macro != NULL) || (active_is_custom == NIL_TRUE))
+        else if ((active_macro != NULL) || (active_is_custom == NIL_TRUE))
         {
             NIL_HOOK_macro_step_t step_val;
-            NIL_HOOK_fetch_macro_step(active_macro, active_is_custom, macro_step_idx, &step_val);
+            NIL_HOOK_fetch_macro_step(active_macro, active_is_custom, running_slot, macro_step_idx, &step_val);
             const NIL_HOOK_macro_step_t *const step = &step_val;
 
             if (step->op == NIL_HOOK_MACRO_END)
@@ -974,13 +1286,11 @@ void hook(void)
             }
         }
 
-        uint8_t r = 0U;
-        uint8_t g = 0U;
-        uint8_t b = 0U;
-        const bool_t flare = ((btn_stable == NIL_TRUE) || (active_macro != NULL) || (active_is_custom == NIL_TRUE))
-                             ? NIL_TRUE
-                             : NIL_FALSE;
-        NIL_HOOK_render_fire_frame(flare, &r, &g, &b);
-        NIL_HOOK_ws2812_write_rgb(r, g, b);
+        const bool_t executing = ((active_macro != NULL) ||
+                                  (active_is_custom == NIL_TRUE) ||
+                                  (active_is_dump == NIL_TRUE))
+                                 ? NIL_TRUE
+                                 : NIL_FALSE;
+        NIL_HOOK_render_slot_led(NIL_HOOK_armed_slot, executing, now);
     }
 }
