@@ -28,8 +28,8 @@ Primary commands (executed from `build/`):
 
 - `make` — builds `images/NIL.elf`, `images/NIL.bin`, `images/NIL.uf2`, `images/NIL.dump`, and `images/NIL.map`.
 - `make clean` — removes `build/objects/` and `build/images/`.
-- `make flash_uf2` — copies `images/NIL.uf2` to a mounted `RPI-RP2` BOOTSEL drive (UNVERIFIED).
-- `make flash` / `make debug` / `make gdb` — SWD flashing and debugging via OpenOCD and GDB (UNVERIFIED).
+- `make flash_uf2` — copies `images/NIL.uf2` to a mounted `RPI-RP2` BOOTSEL drive.
+- `make flash` / `make debug` / `make gdb` — SWD flashing and debugging via OpenOCD and GDB.
 
 Minimal build example:
 

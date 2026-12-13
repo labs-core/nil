@@ -1,0 +1,37 @@
+# Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build RP2040 firmware
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm make python3
+      - name: Build firmware images
+        run: |
+          make -C build clean
+          make -C build
+          test -s build/images/NIL.elf
+          test -s build/images/NIL.bin
+          test -s build/images/NIL.uf2
+          test -s build/images/NIL.dump
+          test -s build/images/NIL.map
