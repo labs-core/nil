@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
 /* (C) 2026 Manoel Serafim — freestanding fixed-width types and MMIO qualifiers */
 #ifndef NIL_TYPES_H_
 #define NIL_TYPES_H_

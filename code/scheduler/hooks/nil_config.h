@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
 /* (C) 2026 Manoel Serafim — persistent flash layout and WebHID protocol */
 #ifndef NIL_CONFIG_H_
 #define NIL_CONFIG_H_

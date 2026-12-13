@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
 /* (C) 2026 Manoel Serafim — RP2040 Full-Speed USB HID Keyboard + Consumer + WebHID */
 #ifndef NIL_USB_HID_H_
 #define NIL_USB_HID_H_

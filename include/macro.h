@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
 /* (C) 2026 Manoel Serafim — compiler attributes, bit/radix math, IRQ guards */
 #ifndef NIL_MACRO_H_
 #define NIL_MACRO_H_

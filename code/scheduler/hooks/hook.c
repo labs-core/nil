@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
 /* (C) 2026 Manoel Serafim — RP2040-Zero multi-slot USB HID + WebHID dump app */
 #include "scheduler/hooks/hook.h"
 #include "scheduler/hooks/nil_config.h"

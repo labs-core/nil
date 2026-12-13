@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Auto-detect the RP2040 RPI-RP2 USB mass-storage volume and flash a UF2 image."""
 
 import os

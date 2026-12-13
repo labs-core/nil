@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Pad RP2040 stage-2 bootloader binary to 252 bytes and append CRC-32/MPEG-2.
 
 The RP2040 BootROM loads the first 256 bytes of external QSPI flash into SRAM

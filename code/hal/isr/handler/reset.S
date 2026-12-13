@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
 /* (C) 2026 Manoel Serafim — RP2040 reset: 125 MHz clock, .data/.bss init, hook */
 .syntax unified
 .cpu cortex-m0plus

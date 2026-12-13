@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Manoel Augusto de Souza Serafim - Core Labs
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
 /* (C) 2026 Manoel Serafim — RP2040 Cortex-M0+ vector table @ 0x10000100 */
 .syntax unified
 .cpu cortex-m0plus
