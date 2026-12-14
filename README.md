@@ -1,5 +1,9 @@
 # nil
 
+[![CI](https://github.com/labs-core/nil/actions/workflows/ci.yml/badge.svg)](https://github.com/labs-core/nil/actions/workflows/ci.yml)
+![Standard](https://img.shields.io/badge/C-C11%20%2B%20ARMv6--M-blue)
+![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-green)
+
 Bare-metal application loader and USB HID injector firmware for ARM Cortex-M0+ (RP2040 / Waveshare RP2040-Zero).
 
 ## Purpose
